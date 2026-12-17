@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>UPI Offline Mesh — Demo</title>
+  <style>
+    :root { color-scheme: dark; --bg:#08111f; --card:#111d2e; --line:#263750; --text:#f4f7fb; --muted:#9fb0c8; --green:#43d29e; --blue:#58a6ff; --red:#ff6b81; }
+    * { box-sizing:border-box; }
+    body { margin:0; min-height:100vh; background:linear-gradient(135deg,#07101d,#101c31); color:var(--text); font-family:Segoe UI,Arial,sans-serif; }
+    main { max-width:1180px; margin:auto; padding:28px 20px 60px; }
+    h1 { margin:0 0 6px; } h2 { margin:0 0 14px; font-size:17px; }
+    .subtitle { color:var(--muted); margin:0 0 24px; }
+    .grid { display:grid; grid-template-columns:380px 1fr; gap:18px; }
+    .card { background:rgba(17,29,46,.96); border:1px solid var(--line); border-radius:12px; padding:18px; margin-bottom:18px; }
+    label { display:block; color:var(--muted); font-size:13px; margin:12px 0 6px; }
+    input,select { width:100%; background:#091424; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:11px 12px; font-size:15px; }
+    button { border:0; border-radius:8px; padding:11px 14px; background:var(--blue); color:#07101d; font-weight:700; cursor:pointer; }
+    button:hover { filter:brightness(1.08); } button:disabled { opacity:.55; cursor:not-allowed; }
+    .actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+    .actions button:nth-child(2) { background:#79b8ff; } .actions button:nth-child(3) { background:var(--green); } .actions button:nth-child(4) { background:#ffb86b; }
+    table { width:100%; border-collapse:collapse; }
+    th,td { text-align:left; border-bottom:1px solid var(--line); padding:9px 8px; font-size:14px; }
+    th { color:var(--muted); font-weight:600; }
+    .devices { display:grid; grid-template-columns:repeat(5,1fr); gap:8px; }
+    .device { background:#091424; border:1px solid var(--line); border-radius:8px; padding:12px 8px; text-align:center; min-height:82px; }
+    .device.bridge { border-color:var(--green); }
+    .device-name { font-size:12px; overflow-wrap:anywhere; }
+    .packet-count { display:block; margin-top:8px; color:var(--green); font-size:24px; font-weight:700; }
+    .status { margin-top:10px; min-height:38px; color:var(--muted); font-size:13px; }
+    .status.success { color:var(--green); } .status.error { color:var(--red); }
+    .badge { display:inline-block; border-radius:999px; padding:3px 8px; font-size:12px; background:#1d3047; }
+    .settled { color:var(--green); } .rejected,.invalid { color:var(--red); }
+    @media (max-width:850px) { .grid { grid-template-columns:1fr; } .devices { grid-template-columns:repeat(2,1fr); } }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>UPI Offline Mesh</h1>
+    <p class="subtitle">Demonstrate an encrypted deferred payment moving through an offline device mesh.</p>
+    <div class="grid">
+      <section>
+        <div class="card">
+          <h2>Create Payment Packet</h2>
+          <label for="sender">Sender VPA</label>
+          <select id="sender"><option value="alice@demo">Alice - alice@demo</option><option value="bob@demo">Bob - bob@demo</option><option value="carol@demo">Carol - carol@demo</option><option value="dave@demo">Dave - dave@demo</option></select>
+          <label for="receiver">Receiver VPA</label>
+          <select id="receiver"><option value="bob@demo">Bob - bob@demo</option><option value="carol@demo">Carol - carol@demo</option><option value="dave@demo">Dave - dave@demo</option><option value="alice@demo">Alice - alice@demo</option></select>
+          <label for="amount">Amount</label>
+          <input id="amount" type="number" min="1" step="0.01" value="500">
+          <label for="pin">PIN</label>
+          <input id="pin" type="password" value="1234">
+          <label for="startDevice">Start Device</label>
+          <select id="startDevice"><option>phone-alice</option><option>phone-stranger1</option><option>phone-stranger2</option><option>phone-stranger3</option><option>phone-bridge</option></select>
+          <div class="actions">
+            <button id="inject">Inject Packet</button>
+          </div>
+          <div id="sendStatus" class="status"></div>
+        </div>
+        <div class="card">
+          <h2>Mesh Controls</h2>
+          <div class="actions">
+            <button id="gossip">Gossip Round</button>
+            <button id="flush">Flush Bridges</button>
+            <button id="reset">Reset Demo</button>
+          </div>
+          <div id="meshStatus" class="status"></div>
+        </div>
+      </section>
+      <section>
+        <div class="card">
+          <h2>Virtual Devices</h2>
+          <div id="devices" class="devices"></div>
+        </div>
+        <div class="card">
+          <h2>Account Balances</h2>
+          <table><thead><tr><th>Holder</th><th>VPA</th><th>Balance</th></tr></thead><tbody id="accounts"></tbody></table>
+        </div>
+        <div class="card">
+          <h2>Transaction Ledger</h2>
+          <table><thead><tr><th>ID</th><th>Sender</th><th>Receiver</th><th>Amount</th><th>Status</th></tr></thead><tbody id="transactions"></tbody></table>
+        </div>
+      </section>
+    </div>
+  </main>
+  <script>
+    const $ = id => document.getElementById(id);
+    function escapeHtml(value) {
+      return String(value).replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[char]));
+    }
+    async function api(path, options) {
+      const response = await fetch(path, options);
+      if (!response.ok) throw new Error(await response.text());
+      return response.json();
+    }
+    async function refresh() {
+      try {
+        const [mesh, accounts, transactions] = await Promise.all([
+          api('/api/mesh/state'), api('/api/accounts'), api('/api/transactions')
+        ]);
+        $('devices').innerHTML = mesh.devices.map(device => `
+          <div class="device ${device.hasInternet ? 'bridge' : ''}">
+            <span class="device-name">${escapeHtml(device.deviceId)}</span>
+            <span class="packet-count">${device.packetCount}</span>
+            <span class="badge">${device.hasInternet ? 'Internet' : 'Offline'}</span>
+          </div>`).join('');
+        $('accounts').innerHTML = accounts.map(account =>
+          `<tr><td>${escapeHtml(account.holderName)}</td><td>${escapeHtml(account.vpa)}</td><td>₹${escapeHtml(account.balance)}</td></tr>`
+        ).join('');
+        $('transactions').innerHTML = transactions.map(tx =>
+          `<tr><td>${tx.id}</td><td>${escapeHtml(tx.senderVpa)}</td><td>${escapeHtml(tx.receiverVpa)}</td><td>₹${escapeHtml(tx.amount)}</td><td class="${tx.status.toLowerCase()}">${escapeHtml(tx.status)}</td></tr>`
+        ).join('') || '<tr><td colspan="5">No transactions yet</td></tr>';
+      } catch (error) {
+        $('meshStatus').className = 'status error';
+        $('meshStatus').textContent = error.message;
+      }
+    }
+    $('inject').addEventListener('click', async () => {
+      try {
+        const result = await api('/api/demo/send', {
+          method:'POST', headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({senderVpa:$('sender').value,receiverVpa:$('receiver').value,amount:$('amount').value,pin:$('pin').value,startDevice:$('startDevice').value,ttl:5})
+        });
+        $('sendStatus').className='status success';
+        $('sendStatus').textContent = `Packet ${result.packetId.substring(0,8)} injected into ${result.injectedAt}`;
+        await refresh();
+      } catch (error) { $('sendStatus').className='status error'; $('sendStatus').textContent=error.message; }
+    });
+    $('gossip').addEventListener('click', async () => {
+      try {
+        const result = await api('/api/mesh/gossip',{method:'POST'});
+        $('meshStatus').className='status success';
+        $('meshStatus').textContent=`Gossip round transferred ${result.transfers} packet copies`;
+        await refresh();
+      } catch (error) { $('meshStatus').className='status error'; $('meshStatus').textContent=error.message; }
+    });
+    $('flush').addEventListener('click', async () => {
+      try {
+        const result = await api('/api/mesh/flush',{method:'POST'});
+        const settled = result.results.filter(item => item.outcome === 'SETTLED').length;
+        $('meshStatus').className='status success';
+        $('meshStatus').textContent=`Attempted ${result.uploadsAttempted} uploads; ${settled} settled`;
+        await refresh();
+      } catch (error) { $('meshStatus').className='status error'; $('meshStatus').textContent=error.message; }
+    });
+    $('reset').addEventListener('click', async () => {
+      await api('/api/mesh/reset',{method:'POST'});
+      $('sendStatus').textContent='';
+      $('meshStatus').className='status';
+      $('meshStatus').textContent='Demo reset';
+      await refresh();
+    });
+    refresh();
+  </script>
+</body>
+</html>
